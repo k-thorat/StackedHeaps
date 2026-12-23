@@ -18,15 +18,15 @@ I often find myself falling into one common pitfall: Project - Build Settings ar
 
 Fortunately, Xcode provides a way to see customized settings. However they could be easily lost in the pool of settings.
 
-All your settings are stored in `*.xcodeproj/*.pbxproj`. It also contains changes like add/move/remove a file or group, build phases, package dependencies, test target settings and more.
+All your settings are stored in `*.xcodeproj/*.pbxproj`. It also contains changes like add/move/remove a file or group, build phases, package dependencies, test target settings and more. Xcode 27 also supports a JSON project format, [`*.xcproj`](https://developer.apple.com/documentation/xcode/updating-your-xcode-project-configuration-file-format), which is the default for new projects from Xcode 27.2.
 
 One way to solve this is to keep build settigns changes in `*.xcconfig` files. All your settings are out of `*.xcodeproj/*.pbxproj` and code reviews are lot more simpler. 
 
-Great! So we decided to use xcconfig. How do we stop everyone from making changes to build settings? Complexities of `*.xcodeproj/*.pbxproj` XML makes it unreliable to review build settings changes in a PR. `xcodebuild` command line option doesn't have anything that helps our cause. 
+Great! So we decided to use xcconfig. How do we stop everyone from making changes to build settings? Complexities of the `*.xcodeproj/*.pbxproj` format make it unreliable to review build settings changes in a PR. `xcodebuild` command line option doesn't have anything that helps our cause. 
 
 Let's explore other options.
 
-#### Parse `pbxproj` XML and review build setting changes.
+#### Parse `pbxproj` and review build setting changes.
 One of the popular tool is [Xcodeproj](https://github.com/CocoaPods/Xcodeproj). We can use Xcodeproj and other Ruby tools to write a script that will find build setting changes. 
 - Adds dependency on third-party tool and overhead of managing Ruby environment. If you already using Ruby then it could be a promising option. 
 
@@ -35,51 +35,47 @@ Tools like [XcodeGen](https://github.com/yonaskolb/XcodeGen) help to create `xco
 - Adds dependency on third-party tool. If you are not interested in the other features provided by the tool, it could be overkill.
 
 #### Write a shell script to find changes in build settings.
-Simplest option, no dependencies! You own and maintain the script.
+Simplest option, only needs `git` and `python3`. You own and maintain the script.
 
 
-After listing down above options, I started working on a shell script. I looked at the XML structure and git changes on updating a setting. 
+After listing down above options, I started working on a shell script. I looked at the project files and git changes on updating a setting.
 
-Empty buildSettings:
+Empty build settings:
 
 ```
+# project.pbxproj
 buildSettings = {
+};
+
+# project.xcproj
+"build-settings": {}
+```
+
+Modified build settings:
+
+```
+# project.pbxproj
+buildSettings = {
+    $SETTINGS_NAME1 = $VALUE1;
+    $SETTINGS_NAME2 = $VALUE2;
+};
+
+# project.xcproj
+"build-settings": {
+    "$SETTINGS_NAME1": "$VALUE1"
 }
 ```
-Modified buildSettings:
+
+It was clear what the script should do. An empty block is fine and anything inside a block fails the check.
+
+My first version counted lines with `sed`. It was simple, but it relied on how the file was laid out. The script now uses a small Python parser inside the shell script. It skips comments, so braces in comments or strings don't confuse it, and it prints the line number of every setting it finds.
+
+It checks every tracked project in your repository, or only the paths you give it.
 
 ```
-buildSettings = {
-    $SETTINGS_NAME1=$VALUE1,
-    $SETTINGS_NAME2=$VALUE2
-}
+./restrict_build_settings_changes.sh
+./restrict_build_settings_changes.sh App.xcodeproj
 ```
-
-Since project file contains buildSettings for project &amp; every target. You do have multiple occurrence of buildSettings. All of them follow same pattern. After looking at diff it was clear what should my script do.
-
-We can find occurrence of **`buildSettings = {`** count number of line till **`}`**
-
-If buildSettings is empty total number of lines will be twice as many of start lines (start + end). If any of the settings are updated, number of lines will be more (start + content + end).
-
-Count occurrence of `buildSettings = {`
-
-```
-SETTINGS_START_OCCURRENCES=$(sed -n '/buildSettings = {/p' $PBXPROJ_FILE | wc -l)
-```
-
-Count number of lines from `buildSettings = {` to `}`
-
-```
-SETTINGS_ACTUAL_START_TO_END_LINE_COUNT=$(sed -n '/buildSettings = {/,/}/p' $PBXPROJ_FILE | wc -l)
-```
-
-If the build settings are empty, the following conditions will return true; otherwise, they will return false.
-
-```
-SETTINGS_ACTUAL_START_TO_END_LINE_COUNT == 2 * SETTINGS_START_OCCURRENCES
-```
-
-I am not a shell script expert. If I could find non-empty occurrence of `buildSettings = { }` that would be even better. Anyhoo, above works just the great!
 
 Here is the entire script.
 
